@@ -96,6 +96,36 @@
         .overlay-dim.active { display: block; }
         
         .no-scrollbar::-webkit-scrollbar { display: none; }
+
+        .msg-count-badge {
+            min-width: 20px;
+            height: 20px;
+            padding: 0 5px;
+            border-radius: 9999px;
+            background-color: #517da2;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 800;
+            line-height: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .msg-meta {
+            display: inline-flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 4px;
+            margin-top: 4px;
+            width: 100%;
+            font-size: 10px;
+            opacity: 0.85;
+        }
+        .tick-read {
+            color: #7dd3fc;
+            font-weight: 800;
+        }
     </style>
 </head>
 <body>
@@ -122,7 +152,7 @@
                     <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400">
                         <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
                     </span>
-                    <input type="text" id="searchInput" placeholder="Search friends..." class="w-full bg-gray-100 rounded-2xl pl-10 pr-4 py-3 outline-none text-sm font-medium focus:ring-2 ring-indigo-200">
+                    <input type="text" id="searchInput" placeholder="Search friends by name..." class="w-full bg-gray-100 rounded-2xl pl-10 pr-4 py-3 outline-none text-sm font-medium focus:ring-2 ring-indigo-200">
                 </div>
             </div>
 
@@ -130,8 +160,8 @@
                 <div id="globalChatBtn" class="mx-4 mb-4 p-5 bg-gradient-to-br from-indigo-500 to-purple-600 text-white rounded-3xl flex items-center gap-4 cursor-pointer shadow-lg active:scale-95 transition-transform">
                     <div class="w-14 h-14 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center text-3xl shadow-inner">🌍</div>
                     <div class="flex-1">
-                        <h4 class="font-black text-lg leading-tight">Global Group</h4>
-                        <p class="text-xs text-white/80 font-medium">Join world chat 🚀</p>
+                        <h4 class="font-black text-lg leading-tight">Global Community</h4>
+                        <p class="text-xs text-white/80 font-medium">Join the world chat 🚀</p>
                     </div>
                 </div>
                 <div class="px-6 py-2 text-[10px] font-black text-gray-400 uppercase tracking-widest">Active Friends</div>
@@ -151,7 +181,10 @@
                 <header class="primary-bg text-white p-4 flex items-center gap-3 shrink-0 shadow-md">
                     <button onclick="handleBackAction()" class="p-1 md:hidden"><svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="3" d="M15 19l-7-7 7-7"/></svg></button>
                     <div id="chatIcon" onclick="viewTargetPhoto()" class="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center font-bold overflow-hidden border border-white/20 text-xs cursor-pointer">🌍</div>
-                    <h3 id="chatTitle" class="font-bold flex-1 truncate text-lg">Chat</h3>
+                    <div class="flex-1 overflow-hidden">
+                        <h3 id="chatTitle" class="font-bold truncate text-lg leading-tight">Chat</h3>
+                        <p id="chatSubStatus" class="text-[10px] font-bold tracking-wider uppercase text-white/80 hidden"></p>
+                    </div>
                 </header>
                 
                 <div id="msgWindow" class="scrollable p-4 flex flex-col gap-1.5"></div>
@@ -260,7 +293,19 @@
 
         let myAcc = null, allUsers = [], chatMode = 'group', currentTarget = null, activeMsgId = null, editMode = false, isLoginMode = true;
         let activeChatPath = null;
+        let unreadCounts = {};
+        let lastActivityByFriend = {}; // Har friend ke saath last message sent/received timestamp
+        let readMsgMapByFriend = {};
+        let chatDataByFriend = {};
+        let partnerReadMap = {};
+        let privateListeners = {};
+        let readListeners = {};
+        let partnerReadUnsub = null;
+        let currentMsgUnsub = null;
+        let usersListUnsub = null;
+        let isFlushingQueue = false;
         const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+        const PENDING_QUEUE_KEY = 'youchat_pending_msg_queue_v1';
 
         // ==========================================
         // 1. HISTORY & BACK BUTTON NAVIGATION LOGIC
@@ -273,7 +318,6 @@
             }
         }
 
-        // UI back buttons ke liye helper
         window.handleBackAction = () => {
             if (history.state && history.state.view !== 'home') {
                 history.back();
@@ -289,64 +333,341 @@
             closeChatUI();
         }
 
-        // Phone ya Browser ka Back button press hone par chalega
         window.addEventListener('popstate', (event) => {
             const stateView = event.state ? event.state.view : 'home';
 
-            // 1. Image Modal band karein
             if (document.getElementById('imageModal').style.display === 'flex') {
                 document.getElementById('imageModal').style.display = 'none';
                 return;
             }
-            // 2. Action Sheet band karein
             if (document.getElementById('actionSheet').classList.contains('active')) {
                 closeActionSheetUI();
                 return;
             }
-            // 3. Profile Screen band karein
             if (document.getElementById('profileScreen').classList.contains('active')) {
                 document.getElementById('profileScreen').classList.remove('active');
                 return;
             }
-            // 4. Chat Screen band karke Home par laayein
             if (stateView === 'home') {
                 closeChatUI();
             }
         });
 
         // ==========================================
-        // 2. PERSISTENT GUEST SESSION LOGIC
+        // 2. OFFLINE QUEUE & TIMER ICON LOGIC
         // ==========================================
-        const GUEST_STORAGE_KEY = 'youchat_saved_guest_session';
-
-        function getSavedGuestSession() {
+        function getPendingQueue() {
             try {
-                const raw = localStorage.getItem(GUEST_STORAGE_KEY);
+                const raw = localStorage.getItem(PENDING_QUEUE_KEY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed) ? parsed : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function savePendingQueue(queue) {
+            try {
+                localStorage.setItem(PENDING_QUEUE_KEY, JSON.stringify(queue));
+            } catch (e) {}
+        }
+
+        function enqueuePendingMessage(payloadObj) {
+            const queue = getPendingQueue();
+            queue.push(payloadObj);
+            savePendingQueue(queue);
+            recomputeAllFriendActivities();
+            renderCurrentChatCombined();
+        }
+
+        function removePendingMessageByLocalId(localId) {
+            const queue = getPendingQueue().filter(item => item.localId !== localId);
+            savePendingQueue(queue);
+            recomputeAllFriendActivities();
+            renderCurrentChatCombined();
+        }
+
+        function getTimerIconHTML() {
+            return `<span title="Waiting for internet..." style="display:inline-flex;align-items:center;"><svg style="width:12px;height:12px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg></span>`;
+        }
+
+        function getTickIconHTML(msgKey) {
+            if (chatMode === 'private' && currentTarget && currentTarget.id) {
+                const isReadByPartner = Boolean(partnerReadMap && partnerReadMap[msgKey]);
+                if (isReadByPartner) {
+                    return `<span class="tick-read" title="Read">✓✓</span>`;
+                }
+            }
+            return `<span title="Sent">✓</span>`;
+        }
+
+        async function sendMessageWithOfflineFallback(chatPath, msgPayload, type = 'text') {
+            const localId = 'local_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+            const queueItem = {
+                localId,
+                chatPath,
+                type,
+                payload: msgPayload
+            };
+
+            if (!navigator.onLine) {
+                enqueuePendingMessage(queueItem);
+                return;
+            }
+
+            try {
+                await push(ref(db, chatPath), msgPayload);
+            } catch (err) {
+                enqueuePendingMessage(queueItem);
+            }
+        }
+
+        async function flushPendingQueue() {
+            if (isFlushingQueue || !navigator.onLine) return;
+            const queue = getPendingQueue();
+            if (!queue.length) return;
+
+            isFlushingQueue = true;
+            const remaining = [];
+
+            for (const item of queue) {
+                if (!navigator.onLine) {
+                    remaining.push(item);
+                    continue;
+                }
+                try {
+                    await push(ref(db, item.chatPath), item.payload);
+                } catch (err) {
+                    remaining.push(item);
+                }
+            }
+
+            savePendingQueue(remaining);
+            isFlushingQueue = false;
+            recomputeAllFriendActivities();
+            renderCurrentChatCombined();
+        }
+
+        window.addEventListener('online', () => {
+            flushPendingQueue();
+        });
+
+        setInterval(() => {
+            if (navigator.onLine) {
+                flushPendingQueue();
+            }
+        }, 4000);
+
+        // ==========================================
+        // 3. LOCAL STORAGE GUEST SESSION + FIREBASE SYNC
+        // ==========================================
+        const GUEST_SESSION_KEY = 'youchat_guest_session_code';
+        const GUEST_ACTIVE_KEY = 'youchat_guest_logged_in';
+
+        function getLocalGuestSession() {
+            try {
+                const raw = localStorage.getItem(GUEST_SESSION_KEY);
                 return raw ? JSON.parse(raw) : null;
             } catch (e) {
                 return null;
             }
         }
 
-        function saveGuestSession(guestData) {
-            localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify({
-                id: guestData.id,
-                name: guestData.name,
-                avatar: guestData.avatar || null,
-                initials: guestData.initials
-            }));
+        function saveLocalGuestSession(sessionObj) {
+            try {
+                localStorage.setItem(GUEST_SESSION_KEY, JSON.stringify({
+                    sessionCode: sessionObj.id,
+                    name: sessionObj.name,
+                    initials: sessionObj.initials || sessionObj.name.substring(0, 2).toUpperCase()
+                }));
+            } catch (e) {}
+        }
+
+        function setUserOnlineStatus(isOnline) {
+            if (!myAcc || !myAcc.id) return;
+            const statusVal = isOnline ? 'online' : 'offline';
+            update(ref(db, 'users/' + myAcc.id), { status: statusVal });
+            if (isOnline) {
+                onDisconnect(ref(db, 'users/' + myAcc.id)).update({ status: 'offline' });
+            }
+        }
+
+        function cleanupSessionListeners() {
+            if (usersListUnsub) {
+                usersListUnsub();
+                usersListUnsub = null;
+            }
+            if (currentMsgUnsub) {
+                currentMsgUnsub();
+                currentMsgUnsub = null;
+            }
+            if (partnerReadUnsub) {
+                partnerReadUnsub();
+                partnerReadUnsub = null;
+            }
+            Object.keys(privateListeners).forEach(uid => {
+                if (typeof privateListeners[uid] === 'function') {
+                    privateListeners[uid]();
+                }
+            });
+            Object.keys(readListeners).forEach(uid => {
+                if (typeof readListeners[uid] === 'function') {
+                    readListeners[uid]();
+                }
+            });
+            privateListeners = {};
+            readListeners = {};
+            unreadCounts = {};
+            lastActivityByFriend = {};
+            readMsgMapByFriend = {};
+            chatDataByFriend = {};
+            partnerReadMap = {};
         }
 
         function activateUserSession(userData) {
+            if (myAcc && myAcc.id !== userData.id) {
+                cleanupSessionListeners();
+            }
             myAcc = userData;
             document.getElementById('regScreen').classList.add('hidden');
             initApp();
-            update(ref(db, 'users/' + myAcc.id), { status: 'online' });
-            onDisconnect(ref(db, 'users/' + myAcc.id)).update({ status: 'offline' });
+            setUserOnlineStatus(true);
+            flushPendingQueue();
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (!myAcc) return;
+            setUserOnlineStatus(!document.hidden);
+        });
+
+        window.addEventListener('beforeunload', () => {
+            if (myAcc && myAcc.id) {
+                setUserOnlineStatus(false);
+            }
+        });
+
+        // ==========================================
+        // 4. WHATSAPP-STYLE TOP CHAT SORTING & UNREAD COUNT
+        // ==========================================
+        function recomputeActivityForFriend(friendId) {
+            if (!myAcc || !friendId) return;
+            const cid = [myAcc.id, friendId].sort().join('_');
+            const chatPath = 'private_chats/' + cid;
+            let latestTs = 0;
+
+            const serverData = chatDataByFriend[friendId];
+            if (serverData) {
+                Object.values(serverData).forEach(msg => {
+                    if (msg && typeof msg.timestamp === 'number' && msg.timestamp > latestTs) {
+                        latestTs = msg.timestamp;
+                    }
+                });
+            }
+
+            const pendingItems = getPendingQueue().filter(item => item.chatPath === chatPath);
+            pendingItems.forEach(item => {
+                const ts = item.payload && typeof item.payload.timestamp === 'number' ? item.payload.timestamp : 0;
+                if (ts > latestTs) {
+                    latestTs = ts;
+                }
+            });
+
+            lastActivityByFriend[friendId] = latestTs;
+        }
+
+        function recomputeAllFriendActivities() {
+            allUsers.forEach(u => recomputeActivityForFriend(u.id));
+            refreshUserListView();
+        }
+
+        function recomputeUnreadCountForFriend(friendId) {
+            if (!myAcc || !friendId) return;
+            recomputeActivityForFriend(friendId);
+
+            const isChatCurrentlyOpen = (
+                chatMode === 'private' &&
+                currentTarget &&
+                currentTarget.id === friendId &&
+                !document.getElementById('chatScreen').classList.contains('hidden') &&
+                (window.innerWidth >= 768 || document.getElementById('chatContentArea').classList.contains('active-mobile'))
+            );
+
+            const data = chatDataByFriend[friendId];
+            if (!data) {
+                unreadCounts[friendId] = 0;
+                refreshUserListView();
+                return;
+            }
+
+            if (isChatCurrentlyOpen) {
+                markAllCurrentMessagesReadInFirebase(friendId, data);
+                return;
+            }
+
+            const readMap = readMsgMapByFriend[friendId] || {};
+            let count = 0;
+            Object.keys(data).forEach(msgKey => {
+                const msg = data[msgKey];
+                if (msg && msg.sid === friendId && !readMap[msgKey]) {
+                    count++;
+                }
+            });
+
+            unreadCounts[friendId] = count;
+            refreshUserListView();
+        }
+
+        function markAllCurrentMessagesReadInFirebase(friendId, dataObj) {
+            if (!myAcc || !friendId || !dataObj) return;
+            const updates = {};
+            let hasNewReads = false;
+            const currentReadMap = readMsgMapByFriend[friendId] || {};
+
+            Object.keys(dataObj).forEach(msgKey => {
+                if (!currentReadMap[msgKey]) {
+                    updates[msgKey] = true;
+                    currentReadMap[msgKey] = true;
+                    hasNewReads = true;
+                }
+            });
+
+            readMsgMapByFriend[friendId] = currentReadMap;
+            unreadCounts[friendId] = 0;
+
+            if (hasNewReads) {
+                update(ref(db, `user_reads/${myAcc.id}/${friendId}`), updates);
+            }
+            refreshUserListView();
+        }
+
+        function attachUnreadListenersForUsers(users) {
+            if (!myAcc) return;
+            users.forEach(u => {
+                if (privateListeners[u.id]) return;
+                const cid = [myAcc.id, u.id].sort().join('_');
+                const chatPath = 'private_chats/' + cid;
+                const readPath = `user_reads/${myAcc.id}/${u.id}`;
+
+                const readUnsub = onValue(ref(db, readPath), (rSnap) => {
+                    readMsgMapByFriend[u.id] = rSnap.val() || {};
+                    recomputeUnreadCountForFriend(u.id);
+                });
+
+                const chatUnsub = onValue(ref(db, chatPath), (cSnap) => {
+                    chatDataByFriend[u.id] = cSnap.val() || null;
+                    recomputeUnreadCountForFriend(u.id);
+                    if (chatMode === 'private' && currentTarget && currentTarget.id === u.id) {
+                        renderCurrentChatCombined();
+                    }
+                });
+
+                readListeners[u.id] = readUnsub;
+                privateListeners[u.id] = chatUnsub;
+            });
         }
 
         // ==========================================
-        // 3. CHAT & UI FEATURES
+        // 5. CHAT & UI FEATURES
         // ==========================================
         const suggestions = ["Hello!", "How are you?", "Hahaha", "Ok noted", "I'm busy", "Call you later", "Great!", "No thanks", "Yes", "Wait a sec"];
 
@@ -390,7 +711,6 @@
             }, { onlyOnce: true });
         }
 
-        // Auth Screens Toggle
         const handleToggle = () => {
             isLoginMode = !isLoginMode;
             document.getElementById('authTitle').innerText = isLoginMode ? "Welcome Back" : "Create Account";
@@ -410,56 +730,64 @@
             if (!email || !password || (!isLoginMode && !name)) return;
             try {
                 if (isLoginMode) {
+                    localStorage.setItem(GUEST_ACTIVE_KEY, 'false');
                     await signInWithEmailAndPassword(auth, email, password);
                 } else {
+                    localStorage.setItem(GUEST_ACTIVE_KEY, 'false');
                     const res = await createUserWithEmailAndPassword(auth, email, password);
                     await saveUser(res.user.uid, name);
                 }
             } catch (err) { alert(err.message); }
         };
 
-        // Guest Login: Logout ke baad bhi purana Guest account hi login karega
         document.getElementById('btnGuestLogin').onclick = async () => {
             const btn = document.getElementById('btnGuestLogin');
             btn.innerText = "Connecting Guest...";
             btn.disabled = true;
 
             try {
-                // Firebase anonymous auth session ensure karein
                 if (!auth.currentUser) {
                     await signInAnonymously(auth);
                 }
 
-                // Check karein ki is device par pehle se koi Guest session saved hai ya nahi
-                let savedGuest = getSavedGuestSession();
+                let savedSession = getLocalGuestSession();
+                let guestId = savedSession && savedSession.sessionCode ? savedSession.sessionCode : null;
 
-                if (savedGuest && savedGuest.id) {
-                    // Database se purana data fetch karein (agar name/avatar edit kiya tha to wahi milega)
-                    const snap = await get(ref(db, 'users/' + savedGuest.id));
+                if (guestId) {
+                    const snap = await get(ref(db, 'users/' + guestId));
+                    let guestAcc;
                     if (snap.exists()) {
-                        savedGuest = snap.val();
+                        guestAcc = snap.val();
                     } else {
-                        await set(ref(db, 'users/' + savedGuest.id), savedGuest);
+                        const fallbackName = savedSession.name || ("Guest_" + Math.floor(1000 + Math.random() * 9000));
+                        guestAcc = {
+                            id: guestId,
+                            name: fallbackName,
+                            avatar: null,
+                            initials: fallbackName.substring(0, 2).toUpperCase(),
+                            status: 'online',
+                            isGuest: true
+                        };
+                        await set(ref(db, 'users/' + guestId), guestAcc);
                     }
-                    saveGuestSession(savedGuest);
-                    localStorage.setItem('youchat_guest_active', 'true');
-                    activateUserSession(savedGuest);
+                    saveLocalGuestSession(guestAcc);
+                    localStorage.setItem(GUEST_ACTIVE_KEY, 'true');
+                    activateUserSession(guestAcc);
                 } else {
-                    // Pehli baar naya Guest account banayein aur localStorage mein lock karein
-                    const newGuestId = 'guest_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+                    const newSessionCode = 'guest_' + Date.now() + '_' + Math.floor(1000 + Math.random() * 9000);
                     const guestName = "Guest_" + Math.floor(1000 + Math.random() * 9000);
-                    const newGuest = {
-                        id: newGuestId,
+                    const guestAcc = {
+                        id: newSessionCode,
                         name: guestName,
                         avatar: null,
                         initials: guestName.substring(0, 2).toUpperCase(),
                         status: 'online',
                         isGuest: true
                     };
-                    await set(ref(db, 'users/' + newGuestId), newGuest);
-                    saveGuestSession(newGuest);
-                    localStorage.setItem('youchat_guest_active', 'true');
-                    activateUserSession(newGuest);
+                    await set(ref(db, 'users/' + newSessionCode), guestAcc);
+                    saveLocalGuestSession(guestAcc);
+                    localStorage.setItem(GUEST_ACTIVE_KEY, 'true');
+                    activateUserSession(guestAcc);
                 }
             } catch (err) {
                 alert("Guest Login Error: " + err.message);
@@ -476,26 +804,39 @@
 
         onAuthStateChanged(auth, async (user) => {
             if (user) {
-                // Agar user anonymous hai aur saved guest session active hai
-                if (user.isAnonymous) {
-                    const isGuestActive = localStorage.getItem('youchat_guest_active') === 'true';
-                    const savedGuest = getSavedGuestSession();
-                    if (isGuestActive && savedGuest) {
-                        const snap = await get(ref(db, 'users/' + savedGuest.id));
-                        const guestProfile = snap.exists() ? snap.val() : savedGuest;
-                        activateUserSession(guestProfile);
+                const isGuestLoggedIn = localStorage.getItem(GUEST_ACTIVE_KEY) === 'true';
+                const savedSession = getLocalGuestSession();
+
+                if (user.isAnonymous || isGuestLoggedIn) {
+                    if (isGuestLoggedIn && savedSession && savedSession.sessionCode) {
+                        const snap = await get(ref(db, 'users/' + savedSession.sessionCode));
+                        if (snap.exists()) {
+                            activateUserSession(snap.val());
+                        } else {
+                            const fallbackName = savedSession.name || ("Guest_" + Math.floor(1000 + Math.random() * 9000));
+                            const guestAcc = {
+                                id: savedSession.sessionCode,
+                                name: fallbackName,
+                                avatar: null,
+                                initials: fallbackName.substring(0, 2).toUpperCase(),
+                                status: 'online',
+                                isGuest: true
+                            };
+                            await set(ref(db, 'users/' + savedSession.sessionCode), guestAcc);
+                            activateUserSession(guestAcc);
+                        }
                     } else {
                         document.getElementById('regScreen').classList.remove('hidden');
                     }
                     return;
                 }
 
-                // Normal Email/Password user
-                onValue(ref(db, 'users/' + user.uid), s => {
-                    if (s.val()) {
-                        activateUserSession(s.val());
-                    }
-                });
+                const snap = await get(ref(db, 'users/' + user.uid));
+                if (snap.exists()) {
+                    activateUserSession(snap.val());
+                } else {
+                    document.getElementById('regScreen').classList.remove('hidden');
+                }
             } else {
                 document.getElementById('regScreen').classList.remove('hidden');
             }
@@ -504,32 +845,87 @@
         function initApp() {
             document.getElementById('myHeaderName').innerText = myAcc.name;
             renderAvatar(document.getElementById('myHeaderAvatar'), myAcc);
-            onValue(ref(db, 'users'), snapshot => {
+
+            if (usersListUnsub) {
+                usersListUnsub();
+            }
+
+            usersListUnsub = onValue(ref(db, 'users'), snapshot => {
                 allUsers = [];
                 snapshot.forEach(child => { 
-                    if (child.val().id !== myAcc.id) allUsers.push(child.val()); 
+                    const u = child.val();
+                    if (u && u.id && u.id !== myAcc.id) allUsers.push(u); 
                 });
-                displayUsers(allUsers);
+                attachUnreadListenersForUsers(allUsers);
+                recomputeAllFriendActivities();
+
+                if (chatMode === 'private' && currentTarget && currentTarget.id) {
+                    const updatedTarget = allUsers.find(item => item.id === currentTarget.id);
+                    if (updatedTarget) {
+                        currentTarget = updatedTarget;
+                        updateChatHeaderStatus(updatedTarget);
+                    }
+                }
             });
             updateSuggestions('');
             runAutoCleanup('group_chat');
         }
 
+        function sortUsersByRecentActivity(users) {
+            return [...users].sort((a, b) => {
+                const tsA = lastActivityByFriend[a.id] || 0;
+                const tsB = lastActivityByFriend[b.id] || 0;
+                if (tsB !== tsA) return tsB - tsA;
+                return (a.name || '').localeCompare(b.name || '');
+            });
+        }
+
+        function refreshUserListView() {
+            const q = (document.getElementById('searchInput').value || '').toLowerCase();
+            const filtered = q ? allUsers.filter(u => u.name.toLowerCase().includes(q)) : allUsers;
+            const sorted = sortUsersByRecentActivity(filtered);
+            displayUsers(sorted);
+        }
+
+        function updateChatHeaderStatus(user) {
+            const subEl = document.getElementById('chatSubStatus');
+            if (!user) {
+                subEl.classList.add('hidden');
+                return;
+            }
+            const isOnline = user.status === 'online';
+            subEl.classList.remove('hidden');
+            subEl.innerText = isOnline ? 'ONLINE NOW' : 'OFFLINE';
+        }
+
         function displayUsers(users) {
-            const list = document.getElementById('userList'); list.innerHTML = '';
+            const list = document.getElementById('userList');
+            list.innerHTML = '';
             users.forEach(u => {
                 const isOnline = u.status === 'online';
+                const badgeCount = unreadCounts[u.id] || 0;
+                const badgeText = badgeCount > 99 ? '99+' : String(badgeCount);
+
                 const div = document.createElement('div');
                 div.className = "flex items-center gap-4 p-4 mb-3 bg-white border border-gray-100 rounded-3xl cursor-pointer hover:shadow-md transition-all";
                 div.onclick = () => openChat(u);
                 div.innerHTML = `
-                    <div class="relative">
+                    <div class="relative shrink-0">
                         <div class="w-12 h-12 primary-bg rounded-full flex items-center justify-center text-white font-bold overflow-hidden shadow-inner">
                             ${u.avatar ? `<img src="${u.avatar}" class="w-full h-full object-cover">` : u.initials}
                         </div>
                         <div class="absolute bottom-0 right-0 w-3.5 h-3.5 ${isOnline ? 'bg-green-500' : 'bg-gray-300'} border-2 border-white rounded-full"></div>
                     </div>
-                    <div class="flex-1 overflow-hidden"><h4 class="font-bold text-gray-800 truncate">${u.name}</h4></div>`;
+                    <div class="flex-1 min-w-0">
+                        <h4 class="font-bold text-gray-800 truncate text-base leading-snug">${u.name}</h4>
+                        <span class="text-[10px] font-extrabold tracking-wide uppercase block ${isOnline ? 'text-green-500' : 'text-gray-400'}">
+                            ${isOnline ? 'ONLINE NOW' : 'OFFLINE'}
+                        </span>
+                    </div>
+                    <div class="shrink-0 ml-2 flex items-center justify-end">
+                        ${badgeCount > 0 ? `<span class="msg-count-badge">${badgeText}</span>` : ''}
+                    </div>
+                `;
                 list.appendChild(div);
             });
         }
@@ -544,23 +940,108 @@
                 document.getElementById('chatContentArea').classList.add('active-mobile');
             }
 
-            // History mein chat state add karein taaki back button home par le aaye
             pushViewState('chat');
 
+            if (currentMsgUnsub) {
+                currentMsgUnsub();
+                currentMsgUnsub = null;
+            }
+            if (partnerReadUnsub) {
+                partnerReadUnsub();
+                partnerReadUnsub = null;
+            }
+            partnerReadMap = {};
+
             if (target === 'group') {
-                chatMode = 'group'; activeChatPath = 'group_chat'; currentTarget = { name: "Global Group", avatar: null, initials: "🌍" };
-                document.getElementById('chatTitle').innerText = "Global Chat 🌍";
+                chatMode = 'group';
+                activeChatPath = 'group_chat';
+                currentTarget = { name: "Global Community", avatar: null, initials: "🌍" };
+                document.getElementById('chatTitle').innerText = "Global Community";
                 document.getElementById('chatIcon').innerHTML = '🌍';
+                document.getElementById('chatSubStatus').classList.add('hidden');
             } else {
-                chatMode = 'private'; currentTarget = target;
+                chatMode = 'private';
+                currentTarget = target;
                 const cid = [myAcc.id, target.id].sort().join('_');
                 activeChatPath = 'private_chats/' + cid;
                 document.getElementById('chatTitle').innerText = target.name;
                 renderAvatar(document.getElementById('chatIcon'), target);
+                updateChatHeaderStatus(target);
+                unreadCounts[target.id] = 0;
+                refreshUserListView();
                 runAutoCleanup(activeChatPath);
+
+                partnerReadUnsub = onValue(ref(db, `user_reads/${target.id}/${myAcc.id}`), (rSnap) => {
+                    partnerReadMap = rSnap.val() || {};
+                    renderCurrentChatCombined();
+                });
             }
-            onValue(ref(db, activeChatPath), s => renderMessages(s.val()));
+
+            currentMsgUnsub = onValue(ref(db, activeChatPath), s => {
+                const msgData = s.val();
+                if (chatMode === 'private' && currentTarget && currentTarget.id) {
+                    chatDataByFriend[currentTarget.id] = msgData || null;
+                    markAllCurrentMessagesReadInFirebase(currentTarget.id, msgData);
+                }
+                renderCurrentChatCombined(msgData);
+            });
         };
+
+        function getLatestServerDataForCurrentChat() {
+            if (chatMode === 'group') {
+                return null;
+            }
+            if (chatMode === 'private' && currentTarget && currentTarget.id) {
+                return chatDataByFriend[currentTarget.id] || null;
+            }
+            return null;
+        }
+
+        function renderCurrentChatCombined(overrideServerData = undefined) {
+            const win = document.getElementById('msgWindow');
+            const serverData = overrideServerData !== undefined ? overrideServerData : getLatestServerDataForCurrentChat();
+            const pendingForCurrent = getPendingQueue().filter(item => item.chatPath === activeChatPath);
+
+            win.innerHTML = '';
+
+            if (serverData) {
+                Object.keys(serverData).forEach(key => {
+                    const m = serverData[key];
+                    const isMe = myAcc && m.sid === myAcc.id;
+                    const div = document.createElement('div');
+                    div.className = `bubble ${isMe ? 'sent' : 'received'}`;
+                    let contentHTML = m.type === 'image' ? `<img src="${m.content}" class="img-msg">` : `<div class="font-medium">${linkify(m.content)}</div>`;
+                    div.onclick = (e) => {
+                        if (e.target.tagName === 'A') return;
+                        if(m.type === 'image') { 
+                            document.getElementById('modalImg').src = m.content; 
+                            document.getElementById('imageModal').style.display='flex'; 
+                            pushViewState('modal');
+                        }
+                        if(isMe) showActions(key, m.type, m.content);
+                    };
+                    const tickHTML = isMe ? getTickIconHTML(key) : '';
+                    div.innerHTML = `<div class="text-[9px] font-black opacity-40 mb-1 uppercase">${isMe ? 'You' : m.sname}</div>${contentHTML}<div class="msg-meta"><span>${m.time}</span>${tickHTML}</div>`;
+                    win.appendChild(div);
+                });
+            }
+
+            pendingForCurrent.forEach(item => {
+                const m = item.payload;
+                const div = document.createElement('div');
+                div.className = 'bubble sent';
+                let contentHTML = m.type === 'image' ? `<img src="${m.content}" class="img-msg">` : `<div class="font-medium">${linkify(m.content)}</div>`;
+                div.onclick = () => {
+                    if (confirm("Yeh message abhi offline queue mein hai. Kya aap ise delete karna chahte hain?")) {
+                        removePendingMessageByLocalId(item.localId);
+                    }
+                };
+                div.innerHTML = `<div class="text-[9px] font-black opacity-40 mb-1 uppercase">You</div>${contentHTML}<div class="msg-meta"><span>${m.time}</span>${getTimerIconHTML()}</div>`;
+                win.appendChild(div);
+            });
+
+            win.scrollTop = win.scrollHeight;
+        }
 
         window.viewTargetPhoto = () => {
             if (currentTarget && currentTarget.avatar) {
@@ -575,43 +1056,56 @@
             document.getElementById('chatContentArea').classList.remove('active-mobile');
             document.getElementById('chatScreen').classList.add('hidden');
             document.getElementById('chatPlaceholder').classList.remove('hidden');
+            refreshUserListView();
         };
 
-        function renderMessages(data) {
-            const win = document.getElementById('msgWindow'); win.innerHTML = '';
-            if (!data) return;
-            Object.keys(data).forEach(key => {
-                const m = data[key]; const isMe = m.sid === myAcc.id;
-                const div = document.createElement('div');
-                div.className = `bubble ${isMe ? 'sent' : 'received'}`;
-                let contentHTML = m.type === 'image' ? `<img src="${m.content}" class="img-msg">` : `<div class="font-medium">${linkify(m.content)}</div>`;
-                div.onclick = (e) => {
-                    if (e.target.tagName === 'A') return;
-                    if(m.type === 'image') { 
-                        document.getElementById('modalImg').src = m.content; 
-                        document.getElementById('imageModal').style.display='flex'; 
-                        pushViewState('modal');
-                    }
-                    if(isMe) showActions(key, m.type, m.content);
-                };
-                div.innerHTML = `<div class="text-[9px] font-black opacity-40 mb-1 uppercase">${isMe ? 'You' : m.sname}</div>${contentHTML}<div class="text-[7px] text-right mt-1 opacity-50">${m.time}</div>`;
-                win.appendChild(div);
-            });
-            win.scrollTop = win.scrollHeight;
-        }
+        document.getElementById('btnSendMsg').onclick = async () => {
+            const input = document.getElementById('msgInput');
+            const textVal = input.value.trim();
+            if (!textVal || !myAcc || !activeChatPath) return;
 
-        document.getElementById('btnSendMsg').onclick = () => {
-            const input = document.getElementById('msgInput'); if (!input.value.trim()) return;
-            if(editMode) { update(ref(db, `${activeChatPath}/${activeMsgId}`), { content: input.value, edited: true }); editMode = false; }
-            else push(ref(db, activeChatPath), { sid: myAcc.id, sname: myAcc.name, content: input.value, type: 'text', timestamp: Date.now(), time: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) });
-            input.value = ''; updateSuggestions('');
+            if (editMode) {
+                if (navigator.onLine) {
+                    await update(ref(db, `${activeChatPath}/${activeMsgId}`), { content: textVal, edited: true });
+                } else {
+                    alert("Message edit karne ke liye internet zaroori hai.");
+                }
+                editMode = false;
+                input.value = '';
+                updateSuggestions('');
+                return;
+            }
+
+            const payload = {
+                sid: myAcc.id,
+                sname: myAcc.name,
+                content: textVal,
+                type: 'text',
+                timestamp: Date.now(),
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            };
+
+            input.value = '';
+            updateSuggestions('');
+            await sendMessageWithOfflineFallback(activeChatPath, payload, 'text');
         };
 
         document.getElementById('imageInput').onchange = (e) => {
-            if (!e.target.files[0]) return;
+            if (!e.target.files[0] || !myAcc || !activeChatPath) return;
             const r = new FileReader();
-            r.onload = () => push(ref(db, activeChatPath), { sid: myAcc.id, sname: myAcc.name, content: r.result, type: 'image', timestamp: Date.now(), time: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) });
+            r.onload = async () => {
+                const payload = {
+                    sid: myAcc.id,
+                    sname: myAcc.name,
+                    content: r.result,
+                    type: 'image',
+                    timestamp: Date.now(),
+                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                };
+                await sendMessageWithOfflineFallback(activeChatPath, payload, 'image');
+            };
             r.readAsDataURL(e.target.files[0]);
+            e.target.value = '';
         };
 
         function showActions(id, type, content) {
@@ -661,12 +1155,9 @@
                 myAcc.initials = newName.substring(0, 2).toUpperCase();
             }
             await update(ref(db, 'users/' + myAcc.id), myAcc); 
-            
-            // Agar Guest account hai to localStorage mein bhi updated naam/photo save karein
-            if (myAcc.isGuest || myAcc.id.startsWith('guest_')) {
-                saveGuestSession(myAcc);
+            if (myAcc.isGuest || (myAcc.id && myAcc.id.startsWith('guest_'))) {
+                saveLocalGuestSession(myAcc);
             }
-            
             document.getElementById('myHeaderName').innerText = myAcc.name;
             renderAvatar(document.getElementById('myHeaderAvatar'), myAcc);
             handleBackAction();
@@ -676,8 +1167,9 @@
             if (myAcc && myAcc.id) {
                 await update(ref(db, 'users/' + myAcc.id), { status: 'offline' });
             }
-            // Guest session ko delete NAHI karenge, sirf active flag false karenge
-            localStorage.setItem('youchat_guest_active', 'false');
+            cleanupSessionListeners();
+            myAcc = null;
+            localStorage.setItem(GUEST_ACTIVE_KEY, 'false');
             await signOut(auth);
             location.reload();
         };
@@ -688,7 +1180,7 @@
         }
         document.getElementById('globalChatBtn').onclick = () => openChat('group');
         document.getElementById('msgInput').onkeypress = (e) => { if(e.key === 'Enter') document.getElementById('btnSendMsg').click(); };
-        document.getElementById('searchInput').oninput = (e) => displayUsers(allUsers.filter(u => u.name.toLowerCase().includes(e.target.value.toLowerCase())));
+        document.getElementById('searchInput').oninput = () => refreshUserListView();
     </script>
 </body>
 </html>
