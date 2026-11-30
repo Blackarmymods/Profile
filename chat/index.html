@@ -149,7 +149,7 @@
 
             <div id="chatScreen" class="hidden flex-col h-full bg-[#f0f4f7] z-[60]">
                 <header class="primary-bg text-white p-4 flex items-center gap-3 shrink-0 shadow-md">
-                    <button onclick="closeChatUI()" class="p-1 md:hidden"><svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="3" d="M15 19l-7-7 7-7"/></svg></button>
+                    <button onclick="handleBackAction()" class="p-1 md:hidden"><svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="3" d="M15 19l-7-7 7-7"/></svg></button>
                     <div id="chatIcon" onclick="viewTargetPhoto()" class="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center font-bold overflow-hidden border border-white/20 text-xs cursor-pointer">🌍</div>
                     <h3 id="chatTitle" class="font-bold flex-1 truncate text-lg">Chat</h3>
                 </header>
@@ -170,21 +170,21 @@
 
         <!-- Overlays -->
         <div id="imageModal">
-            <button onclick="document.getElementById('imageModal').style.display='none'" class="absolute top-6 right-6 text-white p-2 bg-black/40 rounded-full backdrop-blur-md"><svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg></button>
+            <button onclick="handleBackAction()" class="absolute top-6 right-6 text-white p-2 bg-black/40 rounded-full backdrop-blur-md"><svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg></button>
             <img id="modalImg" class="max-w-[90%] max-h-[75vh] object-contain rounded-2xl shadow-2xl border-2 border-white/20">
             <a id="downloadBtn" download="youchat_file.png" class="mt-8 bg-white text-gray-900 px-10 py-4 rounded-full font-bold shadow-2xl active:scale-95 transition-transform">Save to Gallery</a>
         </div>
 
-        <div id="overlayDim" class="overlay-dim" onclick="closeActionSheet()"></div>
+        <div id="overlayDim" class="overlay-dim" onclick="handleBackAction()"></div>
         <div id="actionSheet" class="action-sheet">
             <button id="editMsgBtn" class="w-full text-left py-4 font-bold border-b flex items-center gap-4 text-gray-700">Edit Message</button>
             <button id="deleteMsgBtn" class="w-full text-left py-4 font-bold text-red-500 flex items-center gap-4">Delete for Everyone</button>
-            <button onclick="closeActionSheet()" class="w-full mt-4 py-4 bg-gray-100 rounded-2xl font-bold text-gray-400">Cancel</button>
+            <button onclick="handleBackAction()" class="w-full mt-4 py-4 bg-gray-100 rounded-2xl font-bold text-gray-400">Cancel</button>
         </div>
 
         <div id="profileScreen" class="screen-overlay">
             <header class="primary-bg text-white p-4 flex items-center gap-3">
-                <button onclick="document.getElementById('profileScreen').classList.remove('active')" class="p-1"><svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="3" d="M15 19l-7-7 7-7"/></svg></button>
+                <button onclick="handleBackAction()" class="p-1"><svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="3" d="M15 19l-7-7 7-7"/></svg></button>
                 <h3 class="font-bold text-lg">My Profile</h3>
             </header>
             <div class="p-8 flex flex-col items-center max-w-md mx-auto w-full">
@@ -239,7 +239,7 @@
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-app.js";
         import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-analytics.js";
         import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInAnonymously, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-auth.js";
-        import { getDatabase, ref, set, push, onValue, update, remove, onDisconnect, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-database.js";
+        import { getDatabase, ref, set, get, push, onValue, update, remove, onDisconnect } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-database.js";
 
         // Updated Firebase Configuration
         const firebaseConfig = {
@@ -262,9 +262,94 @@
         let activeChatPath = null;
         const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
+        // ==========================================
+        // 1. HISTORY & BACK BUTTON NAVIGATION LOGIC
+        // ==========================================
+        history.replaceState({ view: 'home' }, '', '');
+
+        function pushViewState(viewName) {
+            if (!history.state || history.state.view !== viewName) {
+                history.pushState({ view: viewName }, '', '');
+            }
+        }
+
+        // UI back buttons ke liye helper
+        window.handleBackAction = () => {
+            if (history.state && history.state.view !== 'home') {
+                history.back();
+            } else {
+                resetToHomeUI();
+            }
+        };
+
+        function resetToHomeUI() {
+            document.getElementById('imageModal').style.display = 'none';
+            closeActionSheetUI();
+            document.getElementById('profileScreen').classList.remove('active');
+            closeChatUI();
+        }
+
+        // Phone ya Browser ka Back button press hone par chalega
+        window.addEventListener('popstate', (event) => {
+            const stateView = event.state ? event.state.view : 'home';
+
+            // 1. Image Modal band karein
+            if (document.getElementById('imageModal').style.display === 'flex') {
+                document.getElementById('imageModal').style.display = 'none';
+                return;
+            }
+            // 2. Action Sheet band karein
+            if (document.getElementById('actionSheet').classList.contains('active')) {
+                closeActionSheetUI();
+                return;
+            }
+            // 3. Profile Screen band karein
+            if (document.getElementById('profileScreen').classList.contains('active')) {
+                document.getElementById('profileScreen').classList.remove('active');
+                return;
+            }
+            // 4. Chat Screen band karke Home par laayein
+            if (stateView === 'home') {
+                closeChatUI();
+            }
+        });
+
+        // ==========================================
+        // 2. PERSISTENT GUEST SESSION LOGIC
+        // ==========================================
+        const GUEST_STORAGE_KEY = 'youchat_saved_guest_session';
+
+        function getSavedGuestSession() {
+            try {
+                const raw = localStorage.getItem(GUEST_STORAGE_KEY);
+                return raw ? JSON.parse(raw) : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function saveGuestSession(guestData) {
+            localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify({
+                id: guestData.id,
+                name: guestData.name,
+                avatar: guestData.avatar || null,
+                initials: guestData.initials
+            }));
+        }
+
+        function activateUserSession(userData) {
+            myAcc = userData;
+            document.getElementById('regScreen').classList.add('hidden');
+            initApp();
+            update(ref(db, 'users/' + myAcc.id), { status: 'online' });
+            onDisconnect(ref(db, 'users/' + myAcc.id)).update({ status: 'offline' });
+        }
+
+        // ==========================================
+        // 3. CHAT & UI FEATURES
+        // ==========================================
         const suggestions = ["Hello!", "How are you?", "Hahaha", "Ok noted", "I'm busy", "Call you later", "Great!", "No thanks", "Yes", "Wait a sec"];
 
-        // URL Detection
         function linkify(text) {
             const urlPattern = /(\b(https?|ftp|file):\/\/[-A-Z0-9+&@#\/%?=~_|!:,.;]*[-A-Z0-9+&@#\/%=~_|])/ig;
             const wwwPattern = /(^|[^\/])(www\.[\S]+(\b|$))/gim;
@@ -273,7 +358,6 @@
             return replacedText;
         }
 
-        // Suggestions update
         const updateSuggestions = (val) => {
             const box = document.getElementById('suggestionBox');
             box.innerHTML = '';
@@ -292,7 +376,6 @@
         };
         document.getElementById('msgInput').oninput = (e) => updateSuggestions(e.target.value);
 
-        // Auto-Cleanup logic
         function runAutoCleanup(path) {
             onValue(ref(db, path), (snapshot) => {
                 const data = snapshot.val();
@@ -307,7 +390,7 @@
             }, { onlyOnce: true });
         }
 
-        // Auth Screens
+        // Auth Screens Toggle
         const handleToggle = () => {
             isLoginMode = !isLoginMode;
             document.getElementById('authTitle').innerText = isLoginMode ? "Welcome Back" : "Create Account";
@@ -326,17 +409,64 @@
             const name = document.getElementById('regNameInput').value.trim();
             if (!email || !password || (!isLoginMode && !name)) return;
             try {
-                if (isLoginMode) await signInWithEmailAndPassword(auth, email, password);
-                else {
+                if (isLoginMode) {
+                    await signInWithEmailAndPassword(auth, email, password);
+                } else {
                     const res = await createUserWithEmailAndPassword(auth, email, password);
                     await saveUser(res.user.uid, name);
                 }
             } catch (err) { alert(err.message); }
         };
 
+        // Guest Login: Logout ke baad bhi purana Guest account hi login karega
         document.getElementById('btnGuestLogin').onclick = async () => {
-            const res = await signInAnonymously(auth);
-            await saveUser(res.user.uid, "Guest_" + Math.floor(Math.random()*1000));
+            const btn = document.getElementById('btnGuestLogin');
+            btn.innerText = "Connecting Guest...";
+            btn.disabled = true;
+
+            try {
+                // Firebase anonymous auth session ensure karein
+                if (!auth.currentUser) {
+                    await signInAnonymously(auth);
+                }
+
+                // Check karein ki is device par pehle se koi Guest session saved hai ya nahi
+                let savedGuest = getSavedGuestSession();
+
+                if (savedGuest && savedGuest.id) {
+                    // Database se purana data fetch karein (agar name/avatar edit kiya tha to wahi milega)
+                    const snap = await get(ref(db, 'users/' + savedGuest.id));
+                    if (snap.exists()) {
+                        savedGuest = snap.val();
+                    } else {
+                        await set(ref(db, 'users/' + savedGuest.id), savedGuest);
+                    }
+                    saveGuestSession(savedGuest);
+                    localStorage.setItem('youchat_guest_active', 'true');
+                    activateUserSession(savedGuest);
+                } else {
+                    // Pehli baar naya Guest account banayein aur localStorage mein lock karein
+                    const newGuestId = 'guest_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+                    const guestName = "Guest_" + Math.floor(1000 + Math.random() * 9000);
+                    const newGuest = {
+                        id: newGuestId,
+                        name: guestName,
+                        avatar: null,
+                        initials: guestName.substring(0, 2).toUpperCase(),
+                        status: 'online',
+                        isGuest: true
+                    };
+                    await set(ref(db, 'users/' + newGuestId), newGuest);
+                    saveGuestSession(newGuest);
+                    localStorage.setItem('youchat_guest_active', 'true');
+                    activateUserSession(newGuest);
+                }
+            } catch (err) {
+                alert("Guest Login Error: " + err.message);
+            } finally {
+                btn.innerText = "Continue as Guest";
+                btn.disabled = false;
+            }
         };
 
         async function saveUser(uid, name) {
@@ -344,15 +474,26 @@
             await set(ref(db, 'users/' + uid), myAcc);
         }
 
-        onAuthStateChanged(auth, user => {
+        onAuthStateChanged(auth, async (user) => {
             if (user) {
+                // Agar user anonymous hai aur saved guest session active hai
+                if (user.isAnonymous) {
+                    const isGuestActive = localStorage.getItem('youchat_guest_active') === 'true';
+                    const savedGuest = getSavedGuestSession();
+                    if (isGuestActive && savedGuest) {
+                        const snap = await get(ref(db, 'users/' + savedGuest.id));
+                        const guestProfile = snap.exists() ? snap.val() : savedGuest;
+                        activateUserSession(guestProfile);
+                    } else {
+                        document.getElementById('regScreen').classList.remove('hidden');
+                    }
+                    return;
+                }
+
+                // Normal Email/Password user
                 onValue(ref(db, 'users/' + user.uid), s => {
                     if (s.val()) {
-                        myAcc = s.val();
-                        document.getElementById('regScreen').classList.add('hidden');
-                        initApp();
-                        update(ref(db, 'users/' + user.uid), { status: 'online' });
-                        onDisconnect(ref(db, 'users/' + user.uid)).update({ status: 'offline' });
+                        activateUserSession(s.val());
                     }
                 });
             } else {
@@ -365,7 +506,9 @@
             renderAvatar(document.getElementById('myHeaderAvatar'), myAcc);
             onValue(ref(db, 'users'), snapshot => {
                 allUsers = [];
-                snapshot.forEach(child => { if (child.val().id !== myAcc.id) allUsers.push(child.val()); });
+                snapshot.forEach(child => { 
+                    if (child.val().id !== myAcc.id) allUsers.push(child.val()); 
+                });
                 displayUsers(allUsers);
             });
             updateSuggestions('');
@@ -401,6 +544,9 @@
                 document.getElementById('chatContentArea').classList.add('active-mobile');
             }
 
+            // History mein chat state add karein taaki back button home par le aaye
+            pushViewState('chat');
+
             if (target === 'group') {
                 chatMode = 'group'; activeChatPath = 'group_chat'; currentTarget = { name: "Global Group", avatar: null, initials: "🌍" };
                 document.getElementById('chatTitle').innerText = "Global Chat 🌍";
@@ -417,11 +563,10 @@
         };
 
         window.viewTargetPhoto = () => {
-            if (currentTarget && (currentTarget.avatar || currentTarget.initials)) {
-                if (currentTarget.avatar) {
-                    document.getElementById('modalImg').src = currentTarget.avatar;
-                    document.getElementById('imageModal').style.display = 'flex';
-                }
+            if (currentTarget && currentTarget.avatar) {
+                document.getElementById('modalImg').src = currentTarget.avatar;
+                document.getElementById('imageModal').style.display = 'flex';
+                pushViewState('modal');
             }
         };
 
@@ -442,7 +587,11 @@
                 let contentHTML = m.type === 'image' ? `<img src="${m.content}" class="img-msg">` : `<div class="font-medium">${linkify(m.content)}</div>`;
                 div.onclick = (e) => {
                     if (e.target.tagName === 'A') return;
-                    if(m.type === 'image') { document.getElementById('modalImg').src = m.content; document.getElementById('imageModal').style.display='flex'; }
+                    if(m.type === 'image') { 
+                        document.getElementById('modalImg').src = m.content; 
+                        document.getElementById('imageModal').style.display='flex'; 
+                        pushViewState('modal');
+                    }
                     if(isMe) showActions(key, m.type, m.content);
                 };
                 div.innerHTML = `<div class="text-[9px] font-black opacity-40 mb-1 uppercase">${isMe ? 'You' : m.sname}</div>${contentHTML}<div class="text-[7px] text-right mt-1 opacity-50">${m.time}</div>`;
@@ -459,30 +608,87 @@
         };
 
         document.getElementById('imageInput').onchange = (e) => {
+            if (!e.target.files[0]) return;
             const r = new FileReader();
             r.onload = () => push(ref(db, activeChatPath), { sid: myAcc.id, sname: myAcc.name, content: r.result, type: 'image', timestamp: Date.now(), time: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) });
             r.readAsDataURL(e.target.files[0]);
         };
 
         function showActions(id, type, content) {
-            activeMsgId = id; document.getElementById('editMsgBtn').style.display = type === 'text' ? 'block' : 'none';
-            document.getElementById('overlayDim').classList.add('active'); document.getElementById('actionSheet').classList.add('active');
-            document.getElementById('editMsgBtn').onclick = () => { editMode = true; document.getElementById('msgInput').value = content; closeActionSheet(); };
+            activeMsgId = id; 
+            document.getElementById('editMsgBtn').style.display = type === 'text' ? 'block' : 'none';
+            document.getElementById('overlayDim').classList.add('active'); 
+            document.getElementById('actionSheet').classList.add('active');
+            pushViewState('actions');
+            document.getElementById('editMsgBtn').onclick = () => { 
+                editMode = true; 
+                document.getElementById('msgInput').value = content; 
+                handleBackAction(); 
+            };
         }
-        window.closeActionSheet = () => { document.getElementById('overlayDim').classList.remove('active'); document.getElementById('actionSheet').classList.remove('active'); };
-        document.getElementById('deleteMsgBtn').onclick = () => { remove(ref(db, `${activeChatPath}/${activeMsgId}`)); closeActionSheet(); };
 
-        window.openProfileUI = () => { document.getElementById('editNameInput').value = myAcc.name; renderAvatar(document.getElementById('pSettingAvatar'), myAcc); document.getElementById('profileScreen').classList.add('active'); };
-        document.getElementById('profileImgInput').onchange = (e) => { const reader = new FileReader(); reader.onload = () => { myAcc.avatar = reader.result; renderAvatar(document.getElementById('pSettingAvatar'), myAcc); }; reader.readAsDataURL(e.target.files[0]); };
-        document.getElementById('btnSaveProfile').onclick = async () => { myAcc.name = document.getElementById('editNameInput').value; await update(ref(db, 'users/' + myAcc.id), myAcc); location.reload(); };
-        document.getElementById('btnLogout').onclick = () => signOut(auth).then(() => location.reload());
+        function closeActionSheetUI() { 
+            document.getElementById('overlayDim').classList.remove('active'); 
+            document.getElementById('actionSheet').classList.remove('active'); 
+        }
 
-        function renderAvatar(el, user) { if (user.avatar) el.innerHTML = `<img src="${user.avatar}" class="w-full h-full object-cover">`; else el.innerHTML = user.initials || '?'; }
+        document.getElementById('deleteMsgBtn').onclick = () => { 
+            remove(ref(db, `${activeChatPath}/${activeMsgId}`)); 
+            handleBackAction(); 
+        };
+
+        window.openProfileUI = () => { 
+            document.getElementById('editNameInput').value = myAcc.name; 
+            renderAvatar(document.getElementById('pSettingAvatar'), myAcc); 
+            document.getElementById('profileScreen').classList.add('active'); 
+            pushViewState('profile');
+        };
+
+        document.getElementById('profileImgInput').onchange = (e) => { 
+            if (!e.target.files[0]) return;
+            const reader = new FileReader(); 
+            reader.onload = () => { 
+                myAcc.avatar = reader.result; 
+                renderAvatar(document.getElementById('pSettingAvatar'), myAcc); 
+            }; 
+            reader.readAsDataURL(e.target.files[0]); 
+        };
+
+        document.getElementById('btnSaveProfile').onclick = async () => { 
+            const newName = document.getElementById('editNameInput').value.trim();
+            if (newName) {
+                myAcc.name = newName;
+                myAcc.initials = newName.substring(0, 2).toUpperCase();
+            }
+            await update(ref(db, 'users/' + myAcc.id), myAcc); 
+            
+            // Agar Guest account hai to localStorage mein bhi updated naam/photo save karein
+            if (myAcc.isGuest || myAcc.id.startsWith('guest_')) {
+                saveGuestSession(myAcc);
+            }
+            
+            document.getElementById('myHeaderName').innerText = myAcc.name;
+            renderAvatar(document.getElementById('myHeaderAvatar'), myAcc);
+            handleBackAction();
+        };
+
+        document.getElementById('btnLogout').onclick = async () => {
+            if (myAcc && myAcc.id) {
+                await update(ref(db, 'users/' + myAcc.id), { status: 'offline' });
+            }
+            // Guest session ko delete NAHI karenge, sirf active flag false karenge
+            localStorage.setItem('youchat_guest_active', 'false');
+            await signOut(auth);
+            location.reload();
+        };
+
+        function renderAvatar(el, user) { 
+            if (user.avatar) el.innerHTML = `<img src="${user.avatar}" class="w-full h-full object-cover">`; 
+            else el.innerHTML = user.initials || '?'; 
+        }
         document.getElementById('globalChatBtn').onclick = () => openChat('group');
         document.getElementById('msgInput').onkeypress = (e) => { if(e.key === 'Enter') document.getElementById('btnSendMsg').click(); };
         document.getElementById('searchInput').oninput = (e) => displayUsers(allUsers.filter(u => u.name.toLowerCase().includes(e.target.value.toLowerCase())));
     </script>
 </body>
 </html>
-
-    
