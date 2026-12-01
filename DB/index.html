@@ -607,7 +607,7 @@
             <div class="header-title" id="activeDeviceTitle">Device Info Dashboard</div>
         </header>
 
-        <div class="tabs-container">
+                <div class="tabs-container">
             <button class="tab-btn active" onclick="switchTab('location', this)">location</button>
             <button class="tab-btn" onclick="switchTab('contact', this)">contact</button>
             <button class="tab-btn" onclick="switchTab('call-history', this)">call history</button>
@@ -635,4 +635,677 @@
                             <button class="dots-btn" onclick="toggleMenu('contactMenu')">⋮</button>
                             <div class="dropdown-menu" id="contactMenu">
                                 <div class="dropdown-item" onclick="confirmDeleteAll('Contacts')">Delete All</div>
-                                <div class="dropdown-item" onclick="openSelectModa
+                                <div class="dropdown-item" onclick="openSelectModal('Contacts')">Select & Filter</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="full-card-body" id="contactData" style="padding: 20px;">Please select a device first.</div>
+                </div>
+            </div>
+
+            <div id="call-history-pane" class="tab-pane">
+                <div class="full-card">
+                    <div class="full-card-header">
+                        <span>Call History Logs</span>
+                        <div class="menu-container">
+                            <button class="dots-btn" onclick="toggleMenu('callMenu')">⋮</button>
+                            <div class="dropdown-menu" id="callMenu">
+                                <div class="dropdown-item" onclick="confirmDeleteAll('CallLogs')">Delete All</div>
+                                <div class="dropdown-item" onclick="openSelectModal('CallLogs')">Select & Filter</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="full-card-body" id="callHistoryData">
+                        <div style="text-align: center; color: var(--text-muted); padding: 40px;">Please select a device first.</div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="live-call-pane" class="tab-pane">
+                <div class="card">
+                    <h2>Live Call Monitoring</h2>
+                    <div class="data-box" id="liveCallData">Please select a device first.</div>
+                </div>
+            </div>
+
+            <div id="apps-pane" class="tab-pane">
+                <div class="full-card">
+                    <div class="full-card-header">
+                        <span>Installed Applications</span>
+                        <div class="menu-container">
+                            <button class="dots-btn" onclick="toggleMenu('appsMenu')">⋮</button>
+                            <div class="dropdown-menu" id="appsMenu">
+                                <div class="dropdown-item" onclick="confirmDeleteAll('InstalledApps')">Delete All</div>
+                                <div class="dropdown-item" onclick="openSelectModal('InstalledApps')">Select & Filter</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="full-card-body" id="appsData" style="padding: 20px;">Please select a device first.</div>
+                </div>
+            </div>
+
+            <div id="app-activity-pane" class="tab-pane">
+                <div class="card">
+                    <h2>Live App Activity</h2>
+                    <div class="data-box" id="appActivityData">Please select a device first.</div>
+                </div>
+            </div>
+
+            <div id="notification-pane" class="tab-pane">
+                <div class="full-card">
+                    <div class="full-card-header">
+                        <span>Captured Notifications</span>
+                        <div class="menu-container">
+                            <button class="dots-btn" onclick="toggleMenu('notifMenu')">⋮</button>
+                            <div class="dropdown-menu" id="notifMenu">
+                                <div class="dropdown-item" onclick="confirmDeleteAll('Notifications')">Delete All</div>
+                                <div class="dropdown-item" onclick="openSelectModal('Notifications')">Select & Filter</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="full-card-body" id="notificationData" style="padding: 20px;">Please select a device first.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyDR4SEETTII3fynioJtLYwKJVbgNz5CTlc",
+            projectId: "call-logs-ac785",
+            databaseURL: "https://call-logs-ac785-default-rtdb.firebaseio.com",
+            appId: "1:414875070463:android:27d075930002f55594c1ca"
+        };
+        firebase.initializeApp(firebaseConfig);
+        const rtdb = firebase.database();
+
+        const deviceListEl = document.getElementById('deviceList');
+        const locationDataEl = document.getElementById('locationData');
+        const mapLinkEl = document.getElementById('mapLink');
+        const statusTextEl = document.getElementById('statusText');
+        const contactDataEl = document.getElementById('contactData');
+        const callHistoryDataEl = document.getElementById('callHistoryData');
+        const liveCallDataEl = document.getElementById('liveCallData');
+        const appsDataEl = document.getElementById('appsData');
+        const appActivityDataEl = document.getElementById('appActivityData');
+        const notificationDataEl = document.getElementById('notificationData');
+        const activeDeviceTitleEl = document.getElementById('activeDeviceTitle');
+
+        let selectedDeviceId = null;
+        let pendingDevice = null;
+        let currentTab = 'location';
+        let activeTabRef = null;
+        let activeTabCallback = null;
+        let currentActiveDataType = '';
+        let rawDeviceDataCache = {};
+
+        // Pagination / Infinite Scroll State
+        const BATCH_SIZE = 30;
+        let paginationState = {
+            items: [],
+            renderedCount: 0,
+            container: null,
+            renderFn: null
+        };
+
+        function showAlert(title, msg) {
+            document.getElementById('alertModalTitle').innerText = title;
+            document.getElementById('alertModalMessage').innerText = msg;
+            document.getElementById('alertModal').classList.add('active');
+        }
+        function closeAlertModal() {
+            document.getElementById('alertModal').classList.remove('active');
+        }
+
+        function toggleDrawer() {
+            document.getElementById('appDrawer').classList.toggle('open');
+            document.getElementById('drawerOverlay').classList.toggle('active');
+        }
+
+        // Purane active Firebase listener ko cleanup karne ka function
+        function detachActiveTabListener() {
+            if (activeTabRef && activeTabCallback) {
+                activeTabRef.off('value', activeTabCallback);
+                activeTabRef = null;
+                activeTabCallback = null;
+            }
+        }
+
+        function switchTab(tabName, btnElement) {
+            currentTab = tabName;
+            document.querySelectorAll('.tab-pane').forEach(pane => pane.classList.remove('active'));
+            document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+            document.getElementById(tabName + '-pane').classList.add('active');
+            if (btnElement) btnElement.classList.add('active');
+
+            if (selectedDeviceId) {
+                loadActiveTabData();
+            }
+        }
+
+        function toggleMenu(menuId) {
+            event.stopPropagation();
+            document.querySelectorAll('.dropdown-menu').forEach(m => {
+                if (m.id !== menuId) m.classList.remove('show');
+            });
+            document.getElementById(menuId).classList.toggle('show');
+        }
+        window.onclick = function() {
+            document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.remove('show'));
+        };
+
+        // 1. LIGHTWEIGHT DEVICE LIST (Sirf Keys fetch karega, heavy data download nahi hoga)
+        let allDevicesMap = {};
+
+        async function fetchDeviceIdsLightweight() {
+            const nodes = ['LiveLocation', 'CallLogs', 'Contacts', 'InstalledApps'];
+            const dbUrl = firebaseConfig.databaseURL;
+
+            await Promise.all(nodes.map(async (node) => {
+                try {
+                    const res = await fetch(`${dbUrl}/${node}.json?shallow=true`);
+                    const keysObj = await res.json();
+                    if (keysObj) {
+                        Object.keys(keysObj).forEach(id => {
+                            if (!allDevicesMap[id]) allDevicesMap[id] = {};
+                        });
+                    }
+                } catch (e) {
+                    console.error("Shallow fetch error:", node, e);
+                }
+            }));
+
+            updateDeviceListUI();
+        }
+
+        function updateDeviceListUI() {
+            deviceListEl.innerHTML = "";
+            const deviceIds = Object.keys(allDevicesMap);
+
+            if (deviceIds.length > 0) {
+                deviceIds.forEach(deviceId => {
+                    const li = document.createElement('li');
+                    li.className = 'device-item';
+                    li.innerHTML = `
+                        <div class="device-main" onclick="requestDeviceAccess('${deviceId}')">
+                            <span class="device-name" id="dev-name-${deviceId}">${deviceId}</span>
+                            <button class="arrow-btn" onclick="event.stopPropagation(); toggleSpecs(this, '${deviceId}')">▶</button>
+                        </div>
+                        <div class="device-specs" id="specs-${deviceId}">Loading specs...</div>
+                    `;
+                    deviceListEl.appendChild(li);
+
+                    // Sirf device name display karne ke liye single lightweight property fetch
+                    rtdb.ref(`LiveLocation/${deviceId}/deviceName`).once('value', snap => {
+                        if (snap.exists()) {
+                            const nameEl = document.getElementById(`dev-name-${deviceId}`);
+                            if (nameEl) nameEl.innerText = snap.val();
+                            allDevicesMap[deviceId].deviceName = snap.val();
+                        }
+                    });
+                });
+            } else {
+                deviceListEl.innerHTML = `<li style="padding: 20px; text-align: center; color: var(--text-muted); font-size: 13px;">No devices connected.</li>`;
+            }
+        }
+
+        // Arrow click karne par hi us device ke specs fetch honge
+        function toggleSpecs(btn, deviceId) {
+            const specsDiv = document.getElementById(`specs-${deviceId}`);
+            if (specsDiv.style.display === "block") {
+                specsDiv.style.display = "none";
+                btn.classList.remove('active');
+            } else {
+                specsDiv.style.display = "block";
+                btn.classList.add('active');
+                rtdb.ref(`LiveLocation/${deviceId}`).once('value', snap => {
+                    const dev = snap.val() || {};
+                    const time = dev.timestamp ? new Date(parseInt(dev.timestamp)).toLocaleTimeString() : "N/A";
+                    specsDiv.innerHTML = `
+                        <b>Battery:</b> ${dev.battery || "N/A"}<br>
+                        <b>Provider:</b> ${dev.provider || "N/A"}<br>
+                        <b>RAM:</b> ${dev.ram || "N/A"}<br>
+                        <b>Storage:</b> ${dev.storage || "N/A"}<br>
+                        <b>Last Active:</b> ${time}
+                    `;
+                });
+            }
+        }
+
+        // Initial load par device IDs fetch karein
+        fetchDeviceIdsLightweight();
+
+        function requestDeviceAccess(deviceId) {
+            const deviceName = (allDevicesMap[deviceId] && allDevicesMap[deviceId].deviceName) || deviceId;
+            pendingDevice = { id: deviceId, name: deviceName };
+            document.getElementById('keyPromptDeviceName').innerText = `Device: ${deviceName}`;
+            document.getElementById('deviceKeyInput').value = '';
+            document.getElementById('keyPromptModal').classList.add('active');
+        }
+
+        function closeKeyModal() {
+            document.getElementById('keyPromptModal').classList.remove('active');
+            pendingDevice = null;
+        }
+
+        function verifyDeviceKey() {
+            const enteredKey = document.getElementById('deviceKeyInput').value.trim();
+            if (!enteredKey) {
+                showAlert("Error", "Kripya key enter karein!");
+                return;
+            }
+            if (!pendingDevice) {
+                showAlert("Error", "Pehle device select karein!");
+                return;
+            }
+
+            const currentPendingId = pendingDevice.id;
+
+            rtdb.ref('DeviceKeys').once('value', (snapshot) => {
+                const deviceKeysData = snapshot.val() || {};
+                const allDevicesKey = deviceKeysData.ALL_DEVICES;
+                const specificDeviceKey = deviceKeysData[currentPendingId];
+
+                if ((allDevicesKey && enteredKey === allDevicesKey) || (specificDeviceKey && enteredKey === specificDeviceKey)) {
+                    closeKeyModal();
+                    const drawer = document.getElementById('appDrawer');
+                    const overlay = document.getElementById('drawerOverlay');
+                    if (drawer) drawer.classList.remove('open');
+                    if (overlay) overlay.classList.remove('active');
+
+                    selectDevice(currentPendingId);
+                } else {
+                    showAlert("Access Denied", "Galat key! Yeh key is device ke liye valid nahi hai.");
+                }
+            });
+        }
+
+        function selectDevice(deviceId) {
+            selectedDeviceId = deviceId;
+            const devName = (allDevicesMap[deviceId] && allDevicesMap[deviceId].deviceName) || deviceId;
+            activeDeviceTitleEl.innerText = `Device: ${devName}`;
+
+            // Default pehle tab (location) par switch karein aur sirf usi ka data load karein
+            const firstTabBtn = document.querySelector('.tabs-container .tab-btn');
+            switchTab('location', firstTabBtn);
+        }
+
+        // 2. LAZY TAB LOADER (Sirf usi tab ka data load hoga jo abhi open hai)
+        function loadActiveTabData() {
+            detachActiveTabListener();
+            if (!selectedDeviceId) return;
+
+            if (currentTab === 'location') {
+                loadLocationTab();
+            } else if (currentTab === 'contact') {
+                loadContactsTab();
+            } else if (currentTab === 'call-history') {
+                loadCallLogsTab();
+            } else if (currentTab === 'live-call') {
+                loadLiveCallTab();
+            } else if (currentTab === 'apps') {
+                loadAppsTab();
+            } else if (currentTab === 'app-activity') {
+                loadAppActivityTab();
+            } else if (currentTab === 'notification') {
+                loadNotificationsTab();
+            }
+        }
+
+        // 3. PAGINATION / INFINITE SCROLL ENGINE
+        function setupInfiniteScroll(container, items, renderItemFn, emptyMsg = "N/A") {
+            container.onscroll = null;
+            container.innerHTML = "";
+
+            if (!items || items.length === 0) {
+                container.innerHTML = `<div style="text-align:center; color:var(--text-muted); padding:20px;">${emptyMsg}</div>`;
+                return;
+            }
+
+            paginationState = {
+                items: items,
+                renderedCount: 0,
+                container: container,
+                renderFn: renderItemFn
+            };
+
+            appendNextBatch();
+
+            container.onscroll = function() {
+                if (container.scrollTop + container.clientHeight >= container.scrollHeight - 120) {
+                    appendNextBatch();
+                }
+            };
+        }
+
+        function appendNextBatch() {
+            const { items, renderedCount, container, renderFn } = paginationState;
+            if (renderedCount >= items.length) return;
+
+            const oldLoader = container.querySelector('.scroll-loader');
+            if (oldLoader) oldLoader.remove();
+
+            const nextSlice = items.slice(renderedCount, renderedCount + BATCH_SIZE);
+            const fragment = document.createDocumentFragment();
+            const tempWrapper = document.createElement('div');
+            tempWrapper.innerHTML = nextSlice.map((item, idx) => renderFn(item, renderedCount + idx)).join('');
+
+            while (tempWrapper.firstChild) {
+                fragment.appendChild(tempWrapper.firstChild);
+            }
+
+            paginationState.renderedCount += nextSlice.length;
+
+            if (paginationState.renderedCount < items.length) {
+                const loader = document.createElement('div');
+                loader.className = 'scroll-loader';
+                loader.innerText = `Showing ${paginationState.renderedCount} of ${items.length} — Scroll down for more`;
+                fragment.appendChild(loader);
+            }
+
+            container.appendChild(fragment);
+        }
+
+        // --- TAB SPECIFIC LOADERS ---
+
+        function loadLocationTab() {
+            locationDataEl.innerHTML = "Loading device location data...";
+            activeTabRef = rtdb.ref('LiveLocation').child(selectedDeviceId);
+            activeTabCallback = (snapshot) => {
+                const dev = snapshot.val();
+                const devName = (dev && dev.deviceName) ? dev.deviceName : selectedDeviceId;
+                const lat = (dev && dev.latitude) ? dev.latitude : "N/A";
+                const lng = (dev && dev.longitude) ? dev.longitude : "N/A";
+                const battery = (dev && dev.battery) ? dev.battery : "N/A";
+                const provider = (dev && dev.provider) ? dev.provider : "N/A";
+                const time = (dev && dev.timestamp) ? new Date(parseInt(dev.timestamp)).toLocaleTimeString() : "N/A";
+
+                activeDeviceTitleEl.innerText = `Device: ${devName}`;
+                locationDataEl.innerHTML = `
+                    <b>Device Name:</b> ${devName}<br>
+                    <b>Battery:</b> ${battery} | <b>Provider:</b> ${provider}<br>
+                    <b>Latitude:</b> ${lat}<br>
+                    <b>Longitude:</b> ${lng}
+                `;
+                if (lat !== "N/A" && lng !== "N/A") {
+                    mapLinkEl.href = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+                    mapLinkEl.style.display = "inline-block";
+                } else {
+                    mapLinkEl.style.display = "none";
+                }
+                statusTextEl.innerText = `Last updated at: ${time}`;
+            };
+            activeTabRef.on('value', activeTabCallback);
+        }
+
+        function loadContactsTab() {
+            contactDataEl.innerHTML = "Loading contacts...";
+            activeTabRef = rtdb.ref('Contacts').child(selectedDeviceId);
+            activeTabCallback = (snap) => {
+                const contacts = snap.val();
+                rawDeviceDataCache['Contacts'] = contacts;
+                const list = contacts ? Object.values(contacts) : [];
+                setupInfiniteScroll(contactDataEl, list, (c) => `
+                    <div style="padding: 8px 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between;">
+                        <span><b>${c.name || 'N/A'}</b></span>
+                        <span>${c.number || 'N/A'}</span>
+                    </div>
+                `);
+            };
+            activeTabRef.on('value', activeTabCallback);
+        }
+
+        function loadCallLogsTab() {
+            callHistoryDataEl.innerHTML = "<div style='text-align: center; color: var(--text-muted); padding: 40px;'>Loading call logs...</div>";
+            activeTabRef = rtdb.ref('CallLogs').child(selectedDeviceId);
+            activeTabCallback = (snap) => {
+                const logs = snap.val();
+                rawDeviceDataCache['CallLogs'] = logs;
+                if (!logs) {
+                    callHistoryDataEl.innerHTML = "<div style='text-align: center; color: var(--text-muted); padding: 40px;'>N/A</div>";
+                    return;
+                }
+
+                const grouped = {};
+                Object.entries(logs).forEach(([key, l]) => {
+                    let num = l.phoneNumber || 'N/A';
+                    let ts = l.timestamp ? parseInt(l.timestamp) : Date.now();
+                    if (!grouped[num]) grouped[num] = [];
+                    grouped[num].push({ key: key, timestamp: ts });
+                });
+
+                let phoneGroups = Object.keys(grouped).map(phone => {
+                    let items = grouped[phone].sort((a, b) => b.timestamp - a.timestamp);
+                    return { phone: phone, items: items, latestTime: items[0].timestamp };
+                });
+
+                phoneGroups.sort((a, b) => b.latestTime - a.latestTime);
+
+                setupInfiniteScroll(callHistoryDataEl, phoneGroups, (group, index) => {
+                    let phone = group.phone;
+                    let items = group.items;
+                    let count = items.length;
+                    let lastTimeStr = new Date(items[0].timestamp).toLocaleString();
+
+                    let sublistHtml = items.map((item, i) => {
+                        let tStr = new Date(item.timestamp).toLocaleString();
+                        return `<div class="sub-time-item"><span>Call #${count - i}</span> <span>${tStr}</span></div>`;
+                    }).join('');
+
+                    return `
+                        <div class="call-item">
+                            <div class="call-main-row" onclick="toggleCallSublist(${index})">
+                                <div class="call-info-left">
+                                    <div class="call-icon">📞</div>
+                                    <div>
+                                        <span class="call-phone">${phone}</span>
+                                        ${count > 1 ? `<span class="call-badge">${count} calls</span>` : ''}
+                                    </div>
+                                </div>
+                                <div class="call-right-action">
+                                    <span class="call-last-time">${lastTimeStr}</span>
+                                    <button class="call-arrow" id="arrow-${index}">▼</button>
+                                </div>
+                            </div>
+                            <div class="call-sublist" id="sublist-${index}">
+                                ${sublistHtml}
+                            </div>
+                        </div>
+                    `;
+                });
+            };
+            activeTabRef.on('value', activeTabCallback);
+        }
+
+        function loadLiveCallTab() {
+            liveCallDataEl.innerHTML = "Listening for live calls...";
+            activeTabRef = rtdb.ref('LiveCalls').child(selectedDeviceId);
+            activeTabCallback = (snap) => {
+                const call = snap.val();
+                if (call) {
+                    let timeStr = call.timestamp ? new Date(parseInt(call.timestamp)).toLocaleTimeString() : "Just now";
+                    liveCallDataEl.innerHTML = `
+                        <div style="padding: 15px; background: #e0f2fe; border-radius: 8px; border: 1px solid #bae6fd;">
+                            <div style="font-size: 16px; font-weight: bold; color: #0369a1; margin-bottom: 5px;">
+                                📞 Active Call Status: ${call.type || 'ACTIVE'}
+                            </div>
+                            <div style="font-size: 14px; color: #0c4a6e;">
+                                <b>Number:</b> ${call.phoneNumber || 'N/A'}<br>
+                                <b>Started At:</b> ${timeStr}
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    liveCallDataEl.innerHTML = "<span style='color: var(--text-muted);'>No active live call right now.</span>";
+                }
+            };
+            activeTabRef.on('value', activeTabCallback);
+        }
+
+        function loadAppsTab() {
+            appsDataEl.innerHTML = "Loading installed apps...";
+            activeTabRef = rtdb.ref('InstalledApps').child(selectedDeviceId);
+            activeTabCallback = (snap) => {
+                const apps = snap.val();
+                rawDeviceDataCache['InstalledApps'] = apps;
+                const list = apps ? Object.values(apps) : [];
+                setupInfiniteScroll(appsDataEl, list, (app) => `
+                    <div style="padding: 8px 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between;">
+                        <span><b>${app.appName || 'N/A'}</b></span>
+                        <span style="color:var(--text-muted); font-size:12px;">${app.packageName || 'N/A'}</span>
+                    </div>
+                `);
+            };
+            activeTabRef.on('value', activeTabCallback);
+        }
+
+        function loadAppActivityTab() {
+            appActivityDataEl.innerHTML = "Loading app activity...";
+            activeTabRef = rtdb.ref('AppActivity').child(selectedDeviceId);
+            activeTabCallback = (snap) => {
+                const act = snap.val();
+                if (act) {
+                    appActivityDataEl.innerHTML = `<b>Current App Package:</b> ${act.packageName || 'N/A'}<br><b>Status:</b> ${act.activityName || 'N/A'}<br><b>Time:</b> ${act.timestamp ? new Date(parseInt(act.timestamp)).toLocaleTimeString() : 'N/A'}`;
+                } else {
+                    appActivityDataEl.innerHTML = "N/A";
+                }
+            };
+            activeTabRef.on('value', activeTabCallback);
+        }
+
+        function loadNotificationsTab() {
+            notificationDataEl.innerHTML = "Loading notifications...";
+            activeTabRef = rtdb.ref('Notifications').child(selectedDeviceId);
+            activeTabCallback = (snap) => {
+                const notifs = snap.val();
+                rawDeviceDataCache['Notifications'] = notifs;
+                const list = notifs ? Object.values(notifs).reverse() : [];
+                setupInfiniteScroll(notificationDataEl, list, (n) => {
+                    let timeStr = n.timestamp ? new Date(parseInt(n.timestamp)).toLocaleTimeString() : "N/A";
+                    return `
+                        <div style="padding: 10px 0; border-bottom: 1px solid var(--border);">
+                            <b>App:</b> ${n.packageName || 'N/A'}<br>
+                            <b>Title:</b> ${n.title || 'N/A'}<br>
+                            <b>Message:</b> ${n.message || 'N/A'}
+                            <span style="float:right; color:var(--text-muted); font-size:11px;">${timeStr}</span>
+                        </div>
+                    `;
+                });
+            };
+            activeTabRef.on('value', activeTabCallback);
+        }
+
+        // --- DELETE & FILTER MODAL FUNCTIONS ---
+
+        function confirmDeleteAll(dataType) {
+            if (!selectedDeviceId) {
+                showAlert("Error", "Pehle koi device select karein.");
+                return;
+            }
+            if (confirm(`Are you sure you want to delete all entries for ${dataType}?`)) {
+                rtdb.ref(dataType).child(selectedDeviceId).remove().then(() => {
+                    showAlert("Success", `${dataType} cleared successfully!`);
+                }).catch(err => showAlert("Error", err.message));
+            }
+        }
+
+        function openSelectModal(dataType) {
+            if (!selectedDeviceId) {
+                showAlert("Error", "Pehle koi device select karein.");
+                return;
+            }
+            currentActiveDataType = dataType;
+            document.getElementById('modalTitleText').innerText = "Select & Filter " + dataType;
+            document.getElementById('filterDateInput').value = '';
+            document.getElementById('filterTagInput').value = '';
+            document.getElementById('filterModal').classList.add('active');
+            renderModalItems();
+        }
+
+        function closeFilterModal() {
+            document.getElementById('filterModal').classList.remove('active');
+        }
+
+        function applyFilters() {
+            renderModalItems();
+        }
+
+        function renderModalItems() {
+            const container = document.getElementById('modalItemsContainer');
+            container.innerHTML = "";
+            const dataObj = rawDeviceDataCache[currentActiveDataType];
+
+            if (!dataObj) {
+                container.innerHTML = "N/A";
+                return;
+            }
+
+            let dateFilterStr = document.getElementById('filterDateInput').value;
+            let tagFilterStr = document.getElementById('filterTagInput').value.toLowerCase().trim();
+
+            let html = "";
+            let matchCount = 0;
+            const entries = Object.entries(dataObj);
+
+            for (let i = 0; i < entries.length; i++) {
+                if (matchCount >= 100) break; // Modal ko lag se bachane ke liye max 100 items render honge
+                const [key, item] = entries[i];
+                let displayLabel = key;
+                let itemTimestamp = item.timestamp ? parseInt(item.timestamp) : 0;
+
+                if (currentActiveDataType === 'CallLogs') {
+                    displayLabel = (item.phoneNumber || 'N/A') + " (" + (itemTimestamp ? new Date(itemTimestamp).toLocaleString() : 'N/A') + ")";
+                } else if (currentActiveDataType === 'Contacts') {
+                    displayLabel = (item.name || 'N/A') + " - " + (item.number || 'N/A');
+                } else if (currentActiveDataType === 'InstalledApps') {
+                    displayLabel = (item.appName || 'N/A') + " " + (item.packageName || 'N/A');
+                } else if (currentActiveDataType === 'Notifications') {
+                    displayLabel = (item.packageName || 'N/A') + " " + (item.title || 'N/A') + " " + (item.message || 'N/A');
+                }
+
+                if (dateFilterStr && itemTimestamp > 0) {
+                    let itemDateFormatted = new Date(itemTimestamp).toISOString().split('T')[0];
+                    if (itemDateFormatted !== dateFilterStr) continue;
+                }
+
+                if (tagFilterStr && !displayLabel.toLowerCase().includes(tagFilterStr)) continue;
+
+                html += `<div style="padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px;">
+                    <label><input type="checkbox" class="item-checkbox" value="${key}" style="margin-right: 8px;"> ${displayLabel}</label>
+                </div>`;
+                matchCount++;
+            }
+
+            container.innerHTML = html || "N/A";
+        }
+
+        function toggleSelectAllItems(select) {
+            document.querySelectorAll('.item-checkbox').forEach(chk => chk.checked = select);
+        }
+
+        function deleteSelectedItems() {
+            const checkboxes = document.querySelectorAll('.item-checkbox:checked');
+            if (checkboxes.length === 0) {
+                showAlert("Error", "Kam se kam ek item select karein.");
+                return;
+            }
+            let updates = {};
+            checkboxes.forEach(chk => updates[chk.value] = null);
+
+            rtdb.ref(currentActiveDataType).child(selectedDeviceId).update(updates).then(() => {
+                showAlert("Success", "Deleted successfully!");
+                closeFilterModal();
+            }).catch((error) => {
+                showAlert("Error", error.message);
+            });
+        }
+
+        function toggleCallSublist(index) {
+            const sublist = document.getElementById(`sublist-${index}`);
+            const arrow = document.getElementById(`arrow-${index}`);
+            sublist.classList.toggle('open');
+            arrow.classList.toggle('open');
+        }
+    </script>
+</body>
+</html>
