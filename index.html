@@ -207,9 +207,12 @@
     <!-- ADMIN CONTROL DASHBOARD MODAL -->
     <div id="admin-modal" class="fixed inset-0 modal-bg flex items-center justify-center p-4 z-50 hidden">
         <div class="glass-card max-w-md w-full p-6 rounded-2xl text-white max-h-[90vh] overflow-y-auto space-y-6 relative">
-            <div class="flex justify-between items-center border-b border-white/20 pb-3">
-                <h3 class="text-xl font-bold"><i class="fas fa-sliders-h mr-2"></i>Admin Dashboard</h3>
-                <button id="admin-logout-btn" class="bg-red-500/80 px-3 py-1 rounded text-xs font-bold hover:bg-red-600">Logout</button>
+            <div class="flex justify-between items-center border-b border-white/20 pb-3 gap-2">
+                <h3 class="text-xl font-bold truncate"><i class="fas fa-sliders-h mr-2"></i>Admin Dashboard</h3>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button id="top-close-admin-modal" class="bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded text-xs font-semibold">Close</button>
+                    <button id="admin-logout-btn" class="bg-red-500/80 px-3 py-1 rounded text-xs font-bold hover:bg-red-600">Logout</button>
+                </div>
             </div>
 
             <!-- ADD SLIDER IMAGE SECTION -->
@@ -284,7 +287,7 @@
                 </div>
             </div>
 
-            <button id="close-admin-modal" class="w-full bg-white/20 py-2 rounded-lg text-sm font-semibold">Close Dashboard</button>
+            <button id="close-admin-modal" class="w-full bg-white/20 hover:bg-white/30 py-2.5 rounded-lg text-sm font-semibold transition">Close Dashboard</button>
         </div>
     </div>
 
@@ -348,6 +351,126 @@
         const dialogIconWrapper = document.getElementById('dialog-icon-wrapper');
         const dialogCloseBtn = document.getElementById('dialog-close-btn');
 
+        const searchToggle = document.getElementById('search-toggle');
+        const searchContainer = document.getElementById('search-container');
+        const searchInput = document.getElementById('search-input');
+        const suggestionsList = document.getElementById('suggestions-list');
+
+        // --- BACK BUTTON / HISTORY STACK MANAGEMENT FOR SPA ---
+        const overlayStack = [];
+        let ignoringPopstate = false;
+
+        function isOverlayVisible(el) {
+            return el && !el.classList.contains('hidden');
+        }
+
+        function setOverlayVisible(el, show, fromPopstate = false) {
+            if (!el) return;
+            const currentlyVisible = isOverlayVisible(el);
+
+            if (show) {
+                if (currentlyVisible) return;
+                el.classList.remove('hidden');
+                overlayStack.push(el);
+                if (!fromPopstate) {
+                    try {
+                        history.pushState({ spaOverlay: el.id }, '', `#${el.id}`);
+                    } catch (_) {}
+                }
+            } else {
+                if (!currentlyVisible) return;
+                el.classList.add('hidden');
+                const idx = overlayStack.lastIndexOf(el);
+                if (idx !== -1) {
+                    overlayStack.splice(idx, 1);
+                }
+                if (!fromPopstate && window.location.hash === `#${el.id}`) {
+                    ignoringPopstate = true;
+                    try {
+                        history.back();
+                    } catch (_) {
+                        ignoringPopstate = false;
+                    }
+                    setTimeout(() => { ignoringPopstate = false; }, 120);
+                }
+            }
+        }
+
+        function closeTopOverlay(fromPopstate = false) {
+            while (overlayStack.length > 0) {
+                const topEl = overlayStack[overlayStack.length - 1];
+                if (!isOverlayVisible(topEl)) {
+                    overlayStack.pop();
+                    continue;
+                }
+                if (topEl === searchContainer) {
+                    closeSearchBox(fromPopstate);
+                } else {
+                    setOverlayVisible(topEl, false, fromPopstate);
+                }
+                return true;
+            }
+
+            // Fallback check in case any overlay was opened directly
+            const fallbackOrder = [dialogModal, keyModal, adminModal, loginModal];
+            for (const el of fallbackOrder) {
+                if (isOverlayVisible(el)) {
+                    setOverlayVisible(el, false, fromPopstate);
+                    return true;
+                }
+            }
+            if (isOverlayVisible(searchContainer)) {
+                closeSearchBox(fromPopstate);
+                return true;
+            }
+            return false;
+        }
+
+        function openSearchBox() {
+            searchContainer.classList.remove('hidden');
+            if (!overlayStack.includes(searchContainer)) {
+                overlayStack.push(searchContainer);
+                try {
+                    history.pushState({ spaOverlay: 'search-container' }, '', '#search');
+                } catch (_) {}
+            }
+            searchInput.focus();
+        }
+
+        function closeSearchBox(fromPopstate = false) {
+            const wasOpen = !searchContainer.classList.contains('hidden');
+            searchContainer.classList.add('hidden');
+            searchInput.value = '';
+            suggestionsList.innerHTML = '';
+
+            const idx = overlayStack.lastIndexOf(searchContainer);
+            if (idx !== -1) {
+                overlayStack.splice(idx, 1);
+            }
+            if (wasOpen && !fromPopstate && window.location.hash === '#search') {
+                ignoringPopstate = true;
+                try {
+                    history.back();
+                } catch (_) {
+                    ignoringPopstate = false;
+                }
+                setTimeout(() => { ignoringPopstate = false; }, 120);
+            }
+        }
+
+        window.addEventListener('popstate', () => {
+            if (ignoringPopstate) {
+                ignoringPopstate = false;
+                return;
+            }
+            const closedOverlay = closeTopOverlay(true);
+            if (!closedOverlay && window.location.hash) {
+                try {
+                    history.replaceState(null, '', window.location.pathname + window.location.search);
+                } catch (_) {}
+            }
+        });
+
         function isSafeUrl(url) {
             try {
                 const parsed = new URL(url);
@@ -375,24 +498,25 @@
                 dialogCloseBtn.className = "w-full py-2.5 rounded-xl text-white font-bold bg-cyan-500 hover:bg-cyan-600 transition shadow-lg text-sm";
             }
 
-            dialogModal.classList.remove('hidden');
+            setOverlayVisible(dialogModal, true);
         }
 
         dialogCloseBtn.addEventListener('click', () => {
-            dialogModal.classList.add('hidden');
+            setOverlayVisible(dialogModal, false);
         });
 
         document.getElementById('open-admin-login-btn').addEventListener('click', () => {
             if (auth.currentUser) {
-                adminModal.classList.remove('hidden');
+                setOverlayVisible(adminModal, true);
             } else {
-                loginModal.classList.remove('hidden');
+                setOverlayVisible(loginModal, true);
             }
         });
 
-        document.getElementById('close-login-modal').addEventListener('click', () => loginModal.classList.add('hidden'));
-        document.getElementById('close-admin-modal').addEventListener('click', () => adminModal.classList.add('hidden'));
-        document.getElementById('cancel-key-btn').addEventListener('click', () => keyModal.classList.add('hidden'));
+        document.getElementById('close-login-modal').addEventListener('click', () => setOverlayVisible(loginModal, false));
+        document.getElementById('close-admin-modal').addEventListener('click', () => setOverlayVisible(adminModal, false));
+        document.getElementById('top-close-admin-modal').addEventListener('click', () => setOverlayVisible(adminModal, false));
+        document.getElementById('cancel-key-btn').addEventListener('click', () => setOverlayVisible(keyModal, false));
 
         const keysManageList = document.getElementById('keys-manage-list');
 
@@ -456,10 +580,10 @@
 
         onAuthStateChanged(auth, (user) => {
             if (user) {
-                loginModal.classList.add('hidden');
+                setOverlayVisible(loginModal, false);
                 startAdminKeysListener();
             } else {
-                adminModal.classList.add('hidden');
+                setOverlayVisible(adminModal, false);
                 stopAdminKeysListener();
             }
         });
@@ -470,8 +594,8 @@
             const pass = document.getElementById('login-password').value;
             try {
                 await signInWithEmailAndPassword(auth, email, pass);
-                loginModal.classList.add('hidden');
-                adminModal.classList.remove('hidden');
+                setOverlayVisible(loginModal, false);
+                setOverlayVisible(adminModal, true);
                 showCustomPopup("Login Success", "Welcome back Admin!", "success");
             } catch (err) {
                 showCustomPopup("Login Failed", err.message, "error");
@@ -796,7 +920,7 @@
                     btn.addEventListener('click', () => {
                         activeTargetUrl = safeUrl;
                         document.getElementById('user-key-input').value = '';
-                        keyModal.classList.remove('hidden');
+                        setOverlayVisible(keyModal, true);
                     });
                     userButtonsList.appendChild(btn);
                 } else {
@@ -903,7 +1027,7 @@
                     } catch {
                         // Agar rules non-admin ko update nahi dete toh bhi valid key par unlock kaam karega
                     }
-                    keyModal.classList.add('hidden');
+                    setOverlayVisible(keyModal, false);
                     showCustomPopup("Unlocked!", "Key Verified Successfully! Link open kar rahe hain...", "success");
                     setTimeout(() => {
                         window.open(activeTargetUrl, '_blank', 'noopener,noreferrer');
@@ -916,18 +1040,12 @@
             }
         });
 
-        const searchToggle = document.getElementById('search-toggle');
-        const searchContainer = document.getElementById('search-container');
-        const searchInput = document.getElementById('search-input');
-        const suggestionsList = document.getElementById('suggestions-list');
-
         searchToggle.addEventListener('click', () => {
-            const isHidden = searchContainer.classList.toggle('hidden');
-            if (!isHidden) {
-                searchInput.focus();
+            const isHidden = searchContainer.classList.contains('hidden');
+            if (isHidden) {
+                openSearchBox();
             } else {
-                searchInput.value = '';
-                suggestionsList.innerHTML = '';
+                closeSearchBox(false);
             }
         });
 
@@ -955,9 +1073,7 @@
                         btn.scrollIntoView({ behavior: 'smooth', block: 'center' });
                         btn.classList.add('highlight-pulse');
                         setTimeout(() => btn.classList.remove('highlight-pulse'), 2000);
-                        searchContainer.classList.add('hidden');
-                        searchInput.value = '';
-                        suggestionsList.innerHTML = '';
+                        closeSearchBox(false);
                     });
 
                     suggestionsList.appendChild(li);
